@@ -8,6 +8,8 @@ export interface StreamChatOptions {
   messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
   onText: (text: string) => void;
   apiKey?: string; // 로컬 ollama 처럼 키가 없는 서버도 있다
+  // 추론 모델은 'none' 을 주지 않으면 답 앞에서 추론을 길게 한다. 이 값을 거부하는 서버가 있을 수 있어 줄 때만 보낸다
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
   signal?: AbortSignal;
 }
 
@@ -43,11 +45,12 @@ export async function streamChat(opts: StreamChatOptions): Promise<void> {
   assertComplete(finishReason);
 }
 
-function requestInit({ apiKey, model, messages }: StreamChatOptions, signal: AbortSignal): RequestInit {
+function requestInit({ apiKey, model, messages, reasoningEffort }: StreamChatOptions, signal: AbortSignal): RequestInit {
   return {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-    body: JSON.stringify({ model, messages, temperature: 0, stream: true }),
+    // 값이 undefined 인 reasoning_effort 는 JSON 에서 빠진다
+    body: JSON.stringify({ model, messages, temperature: 0, stream: true, reasoning_effort: reasoningEffort }),
     signal,
   };
 }

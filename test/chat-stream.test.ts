@@ -66,10 +66,13 @@ test('streamChat: 잘게 잘려 와도 글자를 순서대로 넘기고 끝 메�
   assert.equal(request.model, 'm');
   assert.equal(request.auth, undefined); // 키를 주지 않으면 Authorization 헤더를 보내지 않는다
 
-  const withKey = await withModel(STOP + DONE, (url) =>
-    streamChat({ baseUrl: url, model: 'm', messages: [], apiKey: 'k', onText: () => {} }),
+  assert.equal('reasoning_effort' in request, false);
+
+  const withOptions = await withModel(STOP + DONE, (url) =>
+    streamChat({ baseUrl: url, model: 'm', messages: [], apiKey: 'k', reasoningEffort: 'none', onText: () => {} }),
   );
-  assert.equal(withKey.auth, 'Bearer k');
+  assert.equal(withOptions.auth, 'Bearer k');
+  assert.equal(withOptions.reasoning_effort, 'none');
 });
 
 test('streamChat: HTTP 오류는 예외로 알린다', async () => {
