@@ -3,6 +3,8 @@
 //   GET  /investigations/:id                                              → { events, proposals }
 //   GET  /investigations/:id/stream     감사 로그를 SSE 로. id = seq 라 Last-Event-ID 로 이어 받는다
 //   POST /proposals/:id/decision        { operator, decision, reason? }   → 승인이면 실행까지 기록. 이미 결정됐으면 409
+//   POST /investigations/:id/chat       { messages }                      → 결론에 이어 묻는 채팅. 답을 SSE 로 글자가 오는 대로 보낸다
+//                                       text { text } 여러 번 → done 또는 error { error }. 결론이 없는 조사면 409
 // 인증은 없다. operator 는 요청 본문의 이름을 그대로 믿는다 (데모 범위의 한계). 그래서 서버는 기본으로 127.0.0.1 에만 열고(main.ts), 동시 조사 수를 묶는다
 
 import type http from 'node:http';
@@ -12,21 +14,27 @@ import type { ChatFn } from '../agent/agent.ts';
 import { contextFor } from '../agent/eval.ts';
 import { isScenario, parseAtSec, parseSeed, SCENARIOS } from '../simulator/catalog.ts';
 import { runInvestigation } from '../agent/run.ts';
+import { followupMessages, hasVerdict, parseTurns, type StreamChatFn } from '../agent/followup.ts';
 import type { Scenario } from '../simulator/simulate.ts';
 import { formatSse, HEARTBEAT_MS } from './sse.ts';
 
 export interface ApiOptions {
   store: AuditStore;
   chat: ChatFn;
+  /** 후속 질문 채팅용 */
+  streamChat: StreamChatFn;
   model: string;
   scenarioDir?: URL;
   pollMs?: number;
   heartbeatMs?: number;
   maxRunning?: number;
+  maxChats?: number;
 }
 
 /** 동시에 도는 조사 수 상한. 조사 1건이 LLM 을 9회 안팎 부른다 */
 export const MAX_RUNNING = 2;
+/** 동시에 답하는 채팅 수 상한. 조사와 같은 이유로 묶는다 */
+export const MAX_CHATS = 2;
 
 const MAX_BODY = 10_000;
 const UUID = '[0-9a-f-]{36}';
@@ -55,12 +63,14 @@ async function readJson(req: http.IncomingMessage): Promise<Record<string, unkno
 
 /** 처리한 요청이면 true. 아니면 다른 라우트로 넘긴다 */
 export function createApiHandler(opts: ApiOptions) {
-  const { store, chat, model } = opts;
+  const { store, chat, streamChat, model } = opts;
   const dir = opts.scenarioDir ?? new URL('../../scenarios/', import.meta.url);
   const pollMs = opts.pollMs ?? 200;
   const heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
   const maxRunning = opts.maxRunning ?? MAX_RUNNING;
+  const maxChats = opts.maxChats ?? MAX_CHATS;
   const running = new Set<Promise<void>>(); // 테스트·종료 시 기다릴 수 있게
+  let chatting = 0;
 
   const proposalsOf = (id: string): Proposal[] =>
     (store.db.prepare('SELECT id FROM proposals WHERE investigation_id = ? ORDER BY created_at').all(id) as { id: string }[]).map(
@@ -120,6 +130,38 @@ export function createApiHandler(opts: ApiOptions) {
         clearInterval(timer);
         clearInterval(beat);
       });
+      return true;
+    }
+
+    if (req.method === 'POST' && (m = new RegExp(`^/investigations/(${UUID})/chat$`).exec(path))) {
+      const id = m[1]!;
+      if (!exists(id)) return json(res, 404, { error: '없는 조사' }), true;
+      const parsed = parseTurns((await readJson(req))?.messages);
+      if (!parsed.ok) return json(res, 400, { error: parsed.error }), true;
+      const events = store.events(id);
+      if (!hasVerdict(events)) return json(res, 409, { error: '결론이 난 조사에만 물을 수 있습니다' }), true;
+      if (chatting >= maxChats) return json(res, 429, { error: `채팅이 이미 ${chatting}건 답하는 중입니다. 끝난 뒤 다시 요청하세요` }), true;
+
+      chatting += 1;
+      // 브라우저가 연결을 끊으면 모델 요청도 끊는다. 답이 끝난 뒤의 close 에서 abort 해도 아무 일 없다
+      const ac = new AbortController();
+      res.on('close', () => ac.abort());
+      if (res.destroyed) ac.abort(); // 본문을 읽는 사이에 이미 끊겼으면 close 는 지나갔다
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
+      const beat = setInterval(() => res.write(': ping\n\n'), heartbeatMs);
+      // 글자에 줄바꿈·공백이 섞여도 경계가 흔들리지 않게 다른 스트림처럼 data 는 JSON 으로 보낸다
+      const send = (event: string, data: unknown) => res.write(formatSse({ event, data: JSON.stringify(data) }));
+      try {
+        await streamChat(followupMessages(events, parsed.turns), (text) => send('text', { text }), ac.signal);
+        send('done', {});
+      } catch (e) {
+        // 헤더를 이미 보냈으니 오류도 스트림 안에서 알린다. 브라우저가 끊은 경우면 받을 쪽이 없다
+        if (!ac.signal.aborted) send('error', { error: (e as Error).message });
+      } finally {
+        clearInterval(beat);
+        chatting -= 1;
+        res.end();
+      }
       return true;
     }
 
