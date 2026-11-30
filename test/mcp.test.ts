@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createMcpServer } from '../src/mcp/server.ts';
 import { runTool } from '../src/agent/tools.ts';
 import { contextFor } from '../src/agent/eval.ts';
@@ -99,5 +100,20 @@ test('load_incident 의 seed 도 조사 API 와 같은 규칙으로 검사한다
   for (const seed of ['5', 0, 1.5]) {
     const r = await client.callTool({ name: 'load_incident', arguments: { scenario: 'hidden-deploy', seed } });
     assert.deepEqual([r.isError, body(r)], [true, { error: 'seed 는 1~1000000 정수' }]);
+  }
+});
+
+test('실제 프로세스를 stdio 로 띄워도 같은 도구 목록과 결과가 나온다 (.mcp.json 이 쓰는 경로)', async () => {
+  const transport = new StdioClientTransport({ command: process.execPath, args: ['src/mcp/server.ts'], stderr: 'ignore' });
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(transport);
+  try {
+    assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ['load_incident', 'get_topology', 'list_alerts', 'list_deploys', 'get_metric', 'get_logs']);
+    await client.callTool({ name: 'load_incident', arguments: { scenario: 'silent-db', seed: 1, atSec: 120 } });
+    const memory = await connected();
+    await memory.callTool({ name: 'load_incident', arguments: { scenario: 'silent-db', seed: 1, atSec: 120 } });
+    assert.deepEqual(body(await client.callTool({ name: 'list_deploys', arguments: {} })), body(await memory.callTool({ name: 'list_deploys', arguments: {} })));
+  } finally {
+    await client.close();
   }
 });

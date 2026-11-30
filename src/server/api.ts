@@ -1,5 +1,6 @@
 // 조사·승인 API. SSE 서버에 붙는 라우트 묶음
 //   POST /investigations                { scenario, seed?, atSec? }       → 202 { id }  (조사는 뒤에서 돈다. atSec 을 주면 그 초까지의 기록만 본다)
+//                                       같은 시나리오·시드에 승인 대기 제안이 있으면 409 { error, proposalId }
 //   GET  /investigations/:id                                              → { events, proposals }
 //   GET  /investigations/:id/stream     감사 로그를 SSE 로. id = seq 라 Last-Event-ID 로 이어 받는다
 //   POST /proposals/:id/decision        { operator, decision, reason? }   → 승인이면 실행까지 기록. 이미 결정됐으면 409
@@ -95,6 +96,9 @@ export function createApiHandler(opts: ApiOptions) {
       const s = JSON.parse(readFileSync(new URL(`${scenario}.json`, dir), 'utf8')) as Scenario;
       const at = parseAtSec(body?.atSec, s.durationSec);
       if (!at.ok) return json(res, 400, { error: at.error }), true;
+      // 사람이 결정하지 않은 제안이 있는데 새 조사를 돌리면 같은 장애에 조치 제안이 쌓인다. 화면과 같은 규칙을 서버에서도 건다
+      const pending = store.pendingProposalFor(scenario, sd.seed);
+      if (pending) return json(res, 409, { error: '승인 대기 중인 제안을 먼저 승인하거나 거절하세요', proposalId: pending }), true;
       // 조사마다 LLM 을 여러 번 부른다. 인증이 없으므로 동시에 도는 수를 묶어 비용이 무한히 늘지 않게 한다
       if (running.size >= maxRunning) return json(res, 429, { error: `조사가 이미 ${running.size}건 돌고 있습니다. 끝난 뒤 다시 요청하세요` }), true;
       const { seed } = sd;

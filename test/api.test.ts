@@ -145,7 +145,28 @@ test('동시에 도는 조사가 상한에 닿으면 429, 하나가 끝나면 �
     assert.deepEqual([busy.status, ((await busy.json()) as { error: string }).error], [429, '조사가 이미 1건 돌고 있습니다. 끝난 뒤 다시 요청하세요']);
     release();
     await t.api.idle();
-    assert.equal((await t.post('/investigations', { scenario: 'hidden-deploy' })).status, 202);
+    // 첫 조사의 제안이 승인 대기라 같은 장애는 409 가 된다. 상한만 보려고 다른 시드로 보낸다
+    assert.equal((await t.post('/investigations', { scenario: 'hidden-deploy', seed: 2 })).status, 202);
+    await t.api.idle();
+  } finally {
+    await t.close();
+  }
+});
+
+test('같은 장애에 승인 대기 제안이 있으면 409, 결정하면 다시 받는다. 다른 시드는 다른 장애로 본다', async () => {
+  const t = await start();
+  try {
+    const { id } = (await (await t.post('/investigations', { scenario: 'hidden-deploy', seed: 1 })).json()) as { id: string };
+    await t.api.idle();
+    const [proposal] = ((await (await fetch(`${t.base}/investigations/${id}`)).json()) as { proposals: { id: string }[] }).proposals;
+
+    const again = await t.post('/investigations', { scenario: 'hidden-deploy', seed: 1 });
+    assert.deepEqual([again.status, await again.json()], [409, { error: '승인 대기 중인 제안을 먼저 승인하거나 거절하세요', proposalId: proposal!.id }]);
+    assert.equal((await t.post('/investigations', { scenario: 'hidden-deploy', seed: 2 })).status, 202);
+    await t.api.idle();
+
+    await t.post(`/proposals/${proposal!.id}/decision`, { operator: 'kim', decision: 'rejected', reason: '배포 탓이 아님' });
+    assert.equal((await t.post('/investigations', { scenario: 'hidden-deploy', seed: 1 })).status, 202);
     await t.api.idle();
   } finally {
     await t.close();

@@ -150,6 +150,15 @@ export class AuditStore {
     return this.proposal(id)!;
   }
 
+  /** 같은 장애(시나리오·시드)에서 승인이나 거절을 기다리는 제안. 없으면 undefined */
+  pendingProposalFor(scenario: string, seed: number): string | undefined {
+    const r = this.db
+      .prepare(`SELECT p.id FROM proposals p JOIN investigations i ON i.id = p.investigation_id
+        WHERE i.scenario = ? AND i.seed = ? AND p.status = 'pending' LIMIT 1`)
+      .get(scenario, seed) as { id: string } | undefined;
+    return r?.id;
+  }
+
   proposal(id: string): Proposal | undefined {
     const r = this.db.prepare('SELECT * FROM proposals WHERE id = ?').get(id) as Record<string, string> | undefined;
     if (!r) return undefined;
