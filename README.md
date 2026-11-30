@@ -64,7 +64,7 @@
 | `src/client/subscribe.ts` | 재연결. 지수 백오프(1s~15s), `Last-Event-ID` 로 이어 받기, 중복 제거 |
 | `src/agent/` | 조사 도구, 에이전트 루프, 베이스라인, 평가 스크립트 |
 | `src/audit/store.ts` | 감사 로그와 조치 상태. 상태는 `pending→approved→executed` 또는 `pending→rejected` 로만 바뀝니다 |
-| `src/server/api.ts` | 조사 시작·조회·단계 스트림·승인/거절 API |
+| `src/server/api.ts` | 조사 시작·조회·단계 스트림·승인/거절 API, 결론에 이어 묻는 채팅(답을 SSE 로 스트리밍) |
 | `src/mcp/server.ts` | 조사 도구를 MCP 로 노출합니다. 원인 제출 도구와 정답은 노출하지 않습니다 |
 | `src/web/` | Vite + React 화면. 경보, 서비스별 p99, 가상화된 이벤트 목록, 조사 칸 |
 
@@ -108,7 +108,12 @@ npm run dev:web      # 화면 http://localhost:5180
 curl -X POST localhost:4100/investigations -d '{"scenario":"silent-db","seed":1,"atSec":120}'   # atSec: 이 초까지의 기록만 본다
 curl -N localhost:4100/investigations/<id>/stream
 curl -X POST localhost:4100/proposals/<proposalId>/decision -d '{"operator":"kim","decision":"approved"}'
+
+# 결론이 난 조사에 이어 묻기. 답이 text 이벤트로 글자가 오는 대로 오고 done 으로 끝난다
+curl -N -X POST localhost:4100/investigations/<id>/chat -d '{"messages":[{"role":"user","content":"payment-api 는 왜 원인이 아니야?"}]}'
 ```
+
+채팅 모델은 `CHAT_MODEL` 로 조사 모델과 따로 정할 수 있습니다. 추론 모델이면 `CHAT_REASONING_EFFORT=none` 으로 추론을 꺼 첫 글자를 앞당깁니다.
 
 Claude Code 에서 저장소를 열면 `.mcp.json` 의 `signal-desk` MCP 서버가 붙습니다. `load_incident` 로 시나리오를 고른 뒤 같은 조사 도구를 씁니다. `atSec` 을 주면 그 초까지의 기록만 보고, 빼면 끝난 장애로 보고 전체 기록을 줍니다.
 
